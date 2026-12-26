@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tirage Loto</title>
+<meta name="claude:search" content="Tirage au sort avec sphère animée et tickets. L’organisateur, avec un code, lance le tirage, gère et archive les tickets, choisit sons et décors de fête.">
+<style>
+:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0;font:16px system-ui,sans-serif;background:repeating-conic-gradient(at 50% 20%,#1b6fb5 0 7.5deg,#2a9d6f 0 15deg,#f2b632 0 22.5deg,#e24c8a 0 30deg) fixed;background-size:cover}
+main{max-width:440px;margin:12px auto;padding:14px;text-align:center;background:#fff8e1f0;color:#171a33;border:6px double #c9972b;border-radius:16px}
+h1{font-family:Impact,sans-serif;letter-spacing:3px;color:#d3171e;text-shadow:2px 2px #f2b632;margin:6px}
+canvas{width:100%;max-width:300px}
+.c{background:#fff;border:2px solid #c9972b;border-radius:14px;padding:10px;margin:10px 0;text-align:left}
+input,button,select{font:inherit;border:1px solid #c9972b;border-radius:10px;padding:8px;margin:3px;max-width:95%;background:#fff;color:#171a33}
+button{background:#4b3fd1;color:#fff;cursor:pointer}button:disabled{opacity:.4}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(34px,1fr));gap:5px}.g button{background:#eee;color:#171a33;margin:0;padding:8px 0}.g button[aria-pressed=true]{background:#4b3fd1;color:#fff}
+.tk{white-space:pre-line;border:2px dashed #4b3fd1;border-radius:12px;padding:8px;margin:8px 0;text-align:center}
+.sync{font-size:13px;color:#4a4f73;margin:4px 0 8px}
+#fx{position:fixed;inset:0;width:100%;height:100%;max-width:none;pointer-events:none;z-index:5}
+[hidden]{display:none!important}
+</style></head><body><canvas id="fx"></canvas><main>
+<h1>Tirage Loto</h1><p id="cpt"></p><p id="sync" class="sync" aria-live="polite">Mode local (URL cloud non configurée)</p>
+<nav><button id="o1">Sphère</button><button id="o2">Tickets</button><button id="refresh" type="button">Actualiser</button></nav>
+<section id="p1">
+<canvas id="cv" width="300" height="380" aria-label="Sphère de tirage"></canvas>
+<div><button id="go" hidden>Lancer le tirage</button></div>
+<p id="sortis" aria-live="polite">En attente du tirage</p>
+<div class="c">Espace propriétaire<br><input id="code" type="password" placeholder="Code"><button id="ouvrir">Déverrouiller</button><p id="mp" aria-live="polite"></p>
+<div id="reg" hidden>
+<p>Places <input id="max" type="number" min="1" max="1000000"><button id="regler">Régler</button></p>
+<p>Musique <select id="choix"><option value="-1">Battements de cœur</option></select></p>
+<p>Victoire <select id="vic"></select></p>
+<p>Ajouter mes sons <input id="mus" type="file" accept="audio/*" multiple></p>
+<p>Effets<br><span id="effets"></span></p>
+<p>Décor de fête <select id="fete"></select></p>
+<p>Mon image de fond <input id="img" type="file" accept="image/*"></p>
+<button id="rs">Réinitialiser la sphère</button><button id="rt">Tout remettre à zéro</button><button id="fermer">Verrouiller</button>
+</div></div></section>
+<section id="p2" hidden>
+<div class="c"><input id="nom" placeholder="Pseudo"><button id="add">Ticket</button><p>Choisissez 5 numéros et 2 étoiles, ou rien pour un ticket au hasard.</p>Numéros<div class="g" id="gn"></div>Étoiles<div class="g" id="ge"></div><p id="msg" aria-live="polite"></p></div>
+<div class="c" id="fic" hidden><button id="save">Enregistrer dans un fichier</button><br>Ouvrir un fichier <input id="load" type="file" accept=".json"></div>
+<input id="cherche" placeholder="Chercher un pseudo"><div id="liste"></div>
+</section></main>
+<script>
+const $=i=>document.getElementById(i),CODE='ETOILES-4116-029D';
+const CLOUD_URL='https://script.google.com/macros/s/AKfycbwh3LJuuD8E5TkLqiozLXp8a34sKPQ1bQ47KvNekBa5ZLVEljeHArrJcIdP2jMpIwCo/exec';
+const cloudActif=()=>Boolean(CLOUD_URL)&&!CLOUD_URL.includes('COLLE_ICI');
+const el=(t,txt,f)=>{const e=document.createElement(t);e.textContent=txt;if(f)e.onclick=f;return e};
+let T=[],places=1000000,proprio=false,enCours=false,gagnant=null,boules=[],sorties=[],chute=null,syncEnCours=false;
+try{const d=JSON.parse(localStorage.getItem('loto'));if(d){T=d.T||[];places=d.places||1000000;gagnant=d.gagnant??null}}catch(x){}
+const garder=()=>{try{localStorage.setItem('loto',JSON.stringify({T,places,gagnant}))}catch(x){$('msg').textContent='Mémoire pleine : enregistrez dans un fichier.'}};
+const alea=m=>{const a=new Uint32Array(1),l=4294967296-4294967296%m;do crypto.getRandomValues(a);while(a[0]>=l);return a[0]%m};
+const tire=(max,k)=>{const r=Array.from({length:max},(_,i)=>i+1),s=[];while(s.length<k)s.push(r.splice(alea(r.length),1)[0]);return s};
+const tri=a=>[...a].sort((x,y)=>x-y).join(' · '),actifs=()=>T.filter(t=>!t.x),pause=ms=>new Promise(r=>setTimeout(r,ms));
+const prochainId=()=>T.reduce((m,t)=>Math.max(m,Number(t.id)||0),0)+1;
+const setSync=txt=>{$('sync').textContent=txt};
+
+function appliquerEtatCloud(d){
+  if(!d||!Array.isArray(d.T))return;
+  T=d.T;
+  if(typeof d.places==='number'&&d.places>=1)places=d.places;
+  gagnant=d.gagnant??null;
+  garder();
+  maj();
+}
+
+async function syncFromCloud(manuel=false){
+  if(!cloudActif()){setSync('Mode local (URL cloud non configurée)');return}
+  if(syncEnCours)return;
+  syncEnCours=true;
+  if(manuel)setSync('Synchronisation en cours…');
+  try{
+    const r=await fetch(CLOUD_URL,{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    appliquerEtatCloud(d);
+    setSync('Synchronisé avec Google Sheets · '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}));
+  }catch(x){
+    setSync('Hors ligne ou erreur Google Sheets (cache local actif)');
+  }finally{
+    syncEnCours=false;
+  }
+}
+
+async function sendToCloud(payload){
+  if(!cloudActif()){setSync('Mode local (URL cloud non configurée)');return null}
+  setSync('Enregistrement sur Google Sheets…');
+  try{
+    const r=await fetch(CLOUD_URL,{
+      method:'POST',
+      headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body:JSON.stringify(payload)
+    });
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    appliquerEtatCloud(d);
+    setSync('Synchronisé avec Google Sheets · '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'}));
+    return d;
+  }catch(x){
+    setSync('Erreur d’envoi Google Sheets (gardé en local)');
+    $('msg').textContent='Synchronisation cloud impossible pour le moment.';
+    return null;
+  }
+}
+
+function maj(){const n=actifs().length;$('cpt').textContent=`Places restantes : ${(places-n).toLocaleString('fr-FR')} · Inscrits : ${n.toLocaleString('fr-FR')}`;
+$('reg').hidden=$('fic').hidden=!proprio;$('go').hidden=!proprio;$('go').disabled=enCours||!!gagnant||!n;
+const q=$('cherche').value.toLowerCase();
+$('liste').replaceChildren(...T.filter(t=>(proprio||!t.x)&&t.nom.toLowerCase().includes(q)).slice(-100).map(t=>{const d=el('div',`🎟️ Ticket n° ${t.id}\n${t.nom}\n${tri(t.n)} ★ ${tri(t.e)}${t.x?'\n(supprimé)':gagnant?(t.id===gagnant?'\nGAGNANT':'\nperdu'):''}\n`);d.className='tk';
+if(proprio)d.append(el('button',t.x?'Remettre':'Supprimer',()=>{if(enCours)return;const nouvelEtat=!t.x;if(t.x&&(actifs().length>=places||actifs().some(a=>a.nom===t.nom))){$('msg').textContent='Impossible : complet ou pseudo déjà pris.';return}t.x=nouvelEtat;garder();maj();sendToCloud({action:'toggle',id:t.id,x:nouvelEtat})}));return d}))}
+
+// ---------- sons fabriqués par le navigateur ----------
+let ac;const son=()=>{ac=ac||new AudioContext();ac.resume();return ac};
+function note(f,d,type='triangle',v=.2,t=0,f2){const c=son(),o=c.createOscillator(),g=c.createGain(),a=c.currentTime+t;o.type=type;o.frequency.setValueAtTime(f,a);if(f2)o.frequency.exponentialRampToValueAtTime(f2,a+d);g.gain.setValueAtTime(v,a);g.gain.exponentialRampToValueAtTime(.001,a+d);o.connect(g).connect(c.destination);o.start(a);o.stop(a+d)}
+function bruit(d,f,v=.4,t=0,q=1){const c=son(),b=c.createBuffer(1,c.sampleRate*d,c.sampleRate),x=b.getChannelData(0);for(let i=0;i<x.length;i++)x[i]=(Math.random()*2-1)*(1-i/x.length);const s=c.createBufferSource(),h=c.createBiquadFilter(),g=c.createGain();s.buffer=b;h.type='bandpass';h.frequency.value=f;h.Q.value=q;g.gain.value=v;s.connect(h).connect(g).connect(c.destination);s.start(c.currentTime+t)}
+const fois=(n,f)=>{for(let i=0;i<n;i++)f(i)};
+const FX={
+'Fanfare':()=>[523,659,784,1047].forEach((f,k)=>note(f,k<3?.3:1.2,'triangle',.25,k*.15)),
+'Applaudissements':()=>fois(350,()=>bruit(.04,1200+Math.random()*1500,.5,Math.random()*3.5)),
+'Cris de joie':()=>fois(25,()=>{const f=350+Math.random()*350,t=Math.random()*1.5;note(f,.8,'sawtooth',.04,t,f*1.8)}),
+'Feux d’artifice':()=>{fois(5,i=>{note(400,.6,'sine',.1,i*.6,1800);bruit(.8,500,1,i*.6+.6,.4);fois(30,()=>bruit(.02,4000,.3,i*.6+.8+Math.random()*.6))});confettis()},
+'Sirène':()=>fois(6,i=>note(i%2?950:600,.55,'square',.07,i*.5,i%2?600:950)),
+'Cloches':()=>fois(8,i=>{note(880+(i%3)*220,1.4,'sine',.2,i*.25);note(2200,.8,'sine',.05,i*.25)}),
+'Roulement de tambour':()=>{fois(45,i=>bruit(.05,200,.3+i/60,i*.045));bruit(1,5000,.6,2.1)},
+'Klaxon de fête':()=>fois(3,i=>{note(440,.35,'sawtooth',.12,i*.4);note(554,.35,'sawtooth',.12,i*.4)}),
+'Pluie de pièces':()=>fois(30,i=>note(1500+Math.random()*1500,.15,'square',.04,i*.07))};
+const perso=[];
+async function jouer(b,boucle){const c=son(),s=c.createBufferSource();s.buffer=await c.decodeAudioData(b.slice(0));s.loop=boucle;s.connect(c.destination);s.start();return s}
+function suspense(){const p=perso[+$('choix').value];if(p){const s=jouer(p.b,true).catch(()=>null);return()=>s.then(x=>x&&x.stop())}
+const h=setInterval(()=>{note(65,.25,'sine',.5);note(65,.25,'sine',.35,.2)},900);note(110,14,'triangle',.08,0,330);return()=>clearInterval(h)}
+Object.keys(FX).forEach(k=>{$('vic').append(el('option',k));$('effets').append(el('button',k,FX[k]))});
+$('vic').append(el('option','Tout à la fois'));
+const victoire=()=>{const v=$('vic').value;if(v==='Tout à la fois')Object.values(FX).forEach(f=>f());else if(FX[v])FX[v]();else{const p=perso.find(x=>x.nom===v);if(p)jouer(p.b,false)}confettis()};
+$('mus').onchange=async()=>{for(const f of $('mus').files){const i=perso.push({nom:f.name,b:await f.arrayBuffer()})-1,o=el('option',f.name);o.value=i;$('choix').append(o);$('vic').append(el('option',f.name))}};
+
+// ---------- décors de fête ----------
+const FETES={'Aucun':'','Noël':'❄️ 🎄 🎅 🎁','Nouvel An':'🎆 🥂 🎉 ✨','Pâques':'🥚 🐣 🐰 🌷','Halloween':'🎃 👻 🦇 🎭','Ramadan / Aïd':'🌙 🏮 ⭐ 🕌','Hanouka':'🕎 ✡️ 🕯️ ✨','Nouvel An chinois':'🐉 🧧 🏮 🎇','Diwali':'🪔 🎇 🌸 ✨','Saint-Valentin':'❤️ 💘 🌹 💝','Saint-Patrick':'🍀 🎩 🌈 💚','Carnaval':'🎭 🎊 🪅 🥁','Fête nationale':'🇫🇷 🎆 🎇 ✨','Printemps / Holi':'🌸 🎨 🦋 🌼'};
+Object.keys(FETES).forEach(k=>$('fete').append(el('option',k)));
+let pluie=[],conf=[];const fx=$('fx'),f=fx.getContext('2d');
+$('fete').onchange=()=>{const l=FETES[$('fete').value];pluie=l?Array.from({length:28},(_,i)=>({s:l.split(' ')[i%4],x:Math.random(),y:Math.random(),v:.001+Math.random()*.002})):[];try{localStorage.setItem('fete',$('fete').value)}catch(x){}};
+function confettis(){conf=Array.from({length:180},()=>({x:Math.random(),y:-Math.random(),v:.004+Math.random()*.006,c:`hsl(${Math.random()*360} 90% 55%)`}))}
+$('img').onchange=()=>{const i=$('img').files[0];if(i)document.body.style.background=`url(${URL.createObjectURL(i)}) center/cover fixed`};
+
+// ---------- sphère ----------
+const ctx=$('cv').getContext('2d'),COUL=['#d3171e','#1b6fb5','#2a9d6f','#f08a1c','#e24c8a','#7b4bd1'];
+const remplir=(max,or)=>boules=Array.from({length:max},(_,i)=>({n:i+1,c:or?'#f2b632':COUL[i%6],x:110+Math.random()*80,y:110+Math.random()*80,vx:Math.random()*4-2,vy:Math.random()*4-2}));
+function bille(b,x,y,r){ctx.fillStyle=b.c;ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x,y,r*.6,0,7);ctx.fill();ctx.fillStyle='#000';ctx.font=`bold ${r*.75}px sans-serif`;ctx.fillText(b.n,x,y+r*.27)}
+function dessine(){ctx.clearRect(0,0,300,380);ctx.textAlign='center';ctx.fillStyle='#bfe1ff55';ctx.strokeStyle='#c9972b';ctx.lineWidth=6;ctx.beginPath();ctx.arc(150,150,140,0,7);ctx.fill();ctx.stroke();
+for(const b of boules){b.vx+=Math.random()-.5;b.vy+=Math.random()-.5;const m=enCours?6:3,v=Math.hypot(b.vx,b.vy);if(v>m){b.vx*=m/v;b.vy*=m/v}b.x+=b.vx;b.y+=b.vy;const dx=b.x-150,dy=b.y-150,d=Math.hypot(dx,dy);if(d>124){const ux=dx/d,uy=dy/d,p=b.vx*ux+b.vy*uy;b.vx-=2*p*ux;b.vy-=2*p*uy;b.x=150+ux*124;b.y=150+uy*124}bille(b,b.x,b.y,12)}
+ctx.strokeRect(10,330,280,32);sorties.forEach((b,i)=>bille(b,30+i*39,346,14));if(chute)bille(chute,chute.x,chute.y,14);
+const l=FETES[$('fete').value];if(l){ctx.font='26px sans-serif';l.split(' ').forEach((s,i)=>ctx.fillText(s,i%2?272:28,i<2?36:300))}
+if(fx.width!==innerWidth){fx.width=innerWidth}if(fx.height!==innerHeight){fx.height=innerHeight}f.clearRect(0,0,fx.width,fx.height);f.font='22px sans-serif';
+for(const p of pluie){p.y=(p.y+p.v)%1;f.fillText(p.s,p.x*fx.width,p.y*fx.height)}
+for(const p of conf){p.y+=p.v;f.fillStyle=p.c;f.fillRect(p.x*fx.width,p.y*fx.height,7,11)}
+requestAnimationFrame(dessine)}
+async function serie(max,nums){remplir(max,max===12);for(const n of nums){await pause(1500);const b=boules.find(x=>x.n===n);boules=boules.filter(x=>x!==b);const cible=30+sorties.length*39;chute=b;b.x=150;b.y=150;while(b.y<346){await pause(30);b.y=Math.min(346,b.y+9);if(b.y>290)b.x+=(cible-b.x)*.3}b.x=cible;sorties.push(b);chute=null;$('sortis').textContent=sorties.map(x=>x.n).join(' · ')}}
+function razSphere(sync=true){gagnant=null;sorties=[];conf=[];remplir(50);$('sortis').textContent='En attente du tirage';garder();maj();if(sync)sendToCloud({action:'config',gagnant:null})}
+$('go').onclick=async()=>{const l=actifs();if(!proprio||enCours||gagnant||!l.length)return;enCours=true;sorties=[];maj();son();const stop=suspense(),g=l[alea(l.length)];
+await serie(50,g.n);await serie(12,g.e);stop();enCours=false;gagnant=g.id;garder();maj();$('sortis').textContent=`Gagnant : ${g.nom} (${tri(g.n)} ★ ${tri(g.e)})`;victoire();sendToCloud({action:'config',gagnant:g.id})};
+
+// ---------- tickets ----------
+const N=new Set,E=new Set;
+for(const[id,max,s,lim]of[['gn',50,N,5],['ge',12,E,2]])for(let i=1;i<=max;i++){const b=el('button',i,()=>{s.has(i)?s.delete(i):s.size<lim&&s.add(i);b.setAttribute('aria-pressed',s.has(i))});$(id).append(b)}
+$('add').onclick=()=>{const nom=$('nom').value.trim(),dire=m=>$('msg').textContent=m;if(!nom||enCours)return;if(gagnant)return dire('Tirage terminé : le propriétaire doit réinitialiser la sphère.');
+if(actifs().some(t=>t.nom===nom))return dire('Ce pseudo a déjà un ticket.');if(actifs().length>=places)return dire('C’est complet.');const vide=!N.size&&!E.size;if(!vide&&(N.size!==5||E.size!==2))return dire('Il faut 5 numéros et 2 étoiles.');
+const ticket={id:prochainId(),nom,n:vide?tire(50,5):[...N],e:vide?tire(12,2):[...E]};
+T.push(ticket);N.clear();E.clear();document.querySelectorAll('.g button').forEach(b=>b.setAttribute('aria-pressed',false));$('nom').value='';dire('Ticket enregistré.');garder();maj();sendToCloud({action:'add',ticket})};
+$('save').onclick=()=>{const a=el('a','');a.href=URL.createObjectURL(new Blob([JSON.stringify({T,places,gagnant})],{type:'application/json'}));a.download='tickets-loto.json';a.click()};
+$('load').onchange=async()=>{try{const d=JSON.parse(await $('load').files[0].text());if(!proprio||!d.T.every(t=>t.nom&&t.n&&t.e))throw 0;T=d.T;places=d.places;gagnant=d.gagnant;garder();maj();$('msg').textContent='Fichier chargé.'}catch(x){$('msg').textContent='Fichier non reconnu.'}$('load').value=''};
+$('ouvrir').onclick=()=>{proprio=$('code').value===CODE;$('mp').textContent=proprio?'Déverrouillé.':'Code incorrect.';$('code').value='';maj()};
+$('fermer').onclick=()=>{proprio=false;$('mp').textContent='Verrouillé.';maj()};
+$('regler').onclick=()=>{const v=Math.floor(+$('max').value);if(enCours)return;if(!(v>=1&&v<=1000000&&v>=actifs().length))return $('mp').textContent='Nombre non valable.';places=v;garder();maj();sendToCloud({action:'config',places:v})};
+$('rs').onclick=()=>{if(!enCours)razSphere(true)};
+let sur=0;$('rt').onclick=()=>{if(enCours)return;if(Date.now()-sur>4000){sur=Date.now();$('mp').textContent='Touchez encore pour effacer TOUS les tickets.';return}T=[];sur=0;razSphere(false);sendToCloud({action:'reset'});$('mp').textContent='Tout est remis à zéro.'};
+const onglet=n=>{$('p1').hidden=n!==1;$('p2').hidden=n!==2};$('o1').onclick=()=>onglet(1);$('o2').onclick=()=>onglet(2);$('refresh').onclick=()=>syncFromCloud(true);$('cherche').oninput=maj;
+try{$('fete').value=localStorage.getItem('fete')||'Aucun'}catch(x){}$('fete').onchange();
+remplir(50);maj();dessine();syncFromCloud(false);setInterval(()=>syncFromCloud(false),10000);
+</script></body></html>
